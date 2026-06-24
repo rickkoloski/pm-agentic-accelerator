@@ -421,9 +421,14 @@ Then chain (with rollback):
 5. **Log them in** — `POST /authenticate { email, password }` → a JWT for the new user.
 
 On any failure, roll back what you created (`DELETE /teams/:id`, `DELETE /users/:id`).
-The reference app's sign-up runs exactly this chain client-side under the embedded
-provisioning key; **a real portal runs the same chain in its backend** and never ships the
-key to the browser.
+
+**Where the key lives.** This is exactly why the reference app is a page **plus a proxy**: the
+browser runs the chain, but each call goes to the bundled proxy's `/__provision/<path>`
+namespace, and **`server.js` attaches the provisioning key server-side** — the key is never in
+the page. The proxy allows only the operations above and (optionally) checks an invite code
+first (see §15). This is the production-shaped pattern: **the provisioning key lives in your
+backend, never in the browser.** If you build your own UI, do the same — proxy the chain (or a
+bespoke signup endpoint) through your server.
 
 - The generic **`applicant`** role holds *scoped* capabilities: `view OrchestrationExecutions`
   (own party/teams), `view OrchestrationTemplates` (published+public), plus `create`
@@ -473,26 +478,21 @@ BACKEND=https://www.dsiloed.com TENANT=portablemind PROVISIONING_KEY=xxxx PORT=8
 
 **Running through `server.js` is required**, not one option among several. It's a
 zero-dependency Node static server + reverse proxy: it serves `index.html`, forwards `/api`,
-`/cable`, and `/rails` to `BACKEND`, and injects the browser config (`/config.js`) from its env
-vars (`BACKEND` / `TENANT` / `PROVISIONING_KEY` / `PORT`). Keeping all traffic same-origin is
-what makes it work end-to-end:
+`/cable`, and `/rails` to `BACKEND`, holds the provisioning key, and injects the browser config
+(`/config.js`) from its env vars (`BACKEND` / `TENANT` / `PROVISIONING_KEY` / `INVITE_TOKEN` /
+`PORT`). Keeping all traffic same-origin is what makes it work end-to-end:
 
 - **No browser CORS restrictions** — the page only ever talks to the local proxy.
 - **Live updates** ride a proxied WebSocket.
+- **The provisioning key stays server-side** — see §15.
 - **The inline deliverable viewer can read cloud-stored files.** The download endpoint
   redirects to a signed storage URL on a different host (e.g. cloud storage), which a browser
   `fetch` can't read cross-origin. The proxy follows that redirect server-side and streams the
   bytes back same-origin (see §9).
 
 A plain static file server (`python -m http.server`, etc.) serving the page directly against a
-remote backend is **not** sufficient — cross-origin downloads to cloud storage fail there. Use
-the Node proxy. (If you must avoid the proxy, the alternative is a backend change that streams
-the file bytes through the API instead of redirecting to storage.)
-
-> **Security:** the provisioning key in the proxy env is a **demo** convenience so the browser
-> can self-serve signups. A real customer portal keeps the provisioning key in **its own
-> backend** and never ships it to the browser (§11). Build a standalone bundle only for trusted
-> recipients, and rotate the demo key freely.
+remote backend is **not** sufficient — cross-origin downloads to cloud storage fail, and the
+provisioning key would have to live in the page. Use the Node proxy.
 
 ## 14. Founder-facing extras in the reference app
 
@@ -511,3 +511,32 @@ worth porting:
   go only to the browser console. To reveal the on-page **Activity** feed while debugging,
   append `?debug=1` to the URL or run `localStorage.setItem('orch_debug','1')` in the console.
   Keep it off for participants; it exposes internal event names, not customer-facing copy.
+
+---
+
+## 15. How the bundled proxy keeps the key server-side (and gates signups)
+
+The reference app already implements the production-shaped credential pattern, so you can ship
+it (or copy the approach). Two request lanes through `server.js`:
+
+- **`/api/*`, `/cable`, `/rails`** — forwarded as-is. These carry the **signed-in founder's own
+  JWT**, which is meant to be in the browser. The proxy doesn't touch the credential.
+- **`/__provision/*`** — the signup / add-teammate chain (§11). The browser sends **no
+  credential**; the proxy attaches `PROVISIONING_KEY` server-side, so the key never reaches the
+  page. To stop this open endpoint from becoming a general provisioning gateway, the proxy
+  **allowlists** exactly the operations the chain needs (create/delete user, read roles,
+  add/remove role assignment, create/delete team, add team member) and 403s everything else.
+
+`/config.js` (also injected by the proxy) carries only `{ apiOrigin, tenant, inviteRequired }` —
+never the key or the invite code.
+
+**Invite gate (`INVITE_TOKEN`).** Set it to require an invitation code before any account is
+created. The page learns *that* a code is required (`inviteRequired:true`) and shows a field on
+signup and add-teammate; the value is sent as an `X-Invite-Token` header **only on account
+creation**, which the proxy validates against `INVITE_TOKEN` and then strips before forwarding.
+A wrong/missing code 403s at the proxy — no user is created. Empty `INVITE_TOKEN` = open signups.
+
+**If you build your own front end / backend**, mirror this: keep the provisioning key in your
+server, expose only the signup operations you need, and gate account creation however you like
+(invite code, email allowlist, OAuth, payment, etc.). The participant's per-user JWT and the
+backend's scoped `applicant` role (§10–§11) do the rest.

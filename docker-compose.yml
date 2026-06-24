@@ -16,4 +16,6 @@ services:
       BACKEND: ${BACKEND:-https://dev.dsiloed.com}
       TENANT: ${TENANT:-harmoniq}
       PROVISIONING_KEY: ${PROVISIONING_KEY:-orch-demo-key}
+      # Optional signup gate — set to require an invitation code. Empty = open signups.
+      INVITE_TOKEN: ${INVITE_TOKEN:-}
     restart: unless-stopped

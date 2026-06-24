@@ -32,6 +32,10 @@ const PORT    = Number(process.env.PORT || 8080);
 const BACKEND = (process.env.BACKEND || 'https://dev.dsiloed.com').replace(/\/$/, '');  // API origin to proxy to
 const TENANT  = process.env.TENANT || 'harmoniq';                                       // tenant slug
 const KEY     = process.env.PROVISIONING_KEY || 'orch-demo-key';                        // provisioning API key (demo)
+// Optional signup gate. When set, a visitor must supply this exact code to create an account
+// (signup or add-teammate). Empty = open signups. The code is validated here and NEVER sent to
+// the browser — only a boolean "is it required" is.
+const INVITE_TOKEN = process.env.INVITE_TOKEN || '';
 
 const backendUrl  = new URL(BACKEND);
 const useTls      = backendUrl.protocol === 'https:';
@@ -50,9 +54,62 @@ const MIME = {
 };
 
 // Browser config injected at /config.js — points the SPA at THIS server (same-origin) so the
-// proxy handles CORS + websockets, and supplies the tenant + provisioning key.
+// proxy handles CORS + websockets, and supplies the tenant. The PROVISIONING KEY is NEVER
+// sent to the browser: provisioning runs through the /__provision namespace below, where the
+// proxy attaches the key server-side.
 function configJs() {
-  return 'window.ORCH_CONFIG = ' + JSON.stringify({ apiOrigin: '', tenant: TENANT, key: KEY }) + ';\n';
+  return 'window.ORCH_CONFIG = ' +
+    JSON.stringify({ apiOrigin: '', tenant: TENANT, inviteRequired: !!INVITE_TOKEN }) + ';\n';
+}
+
+// The signup / add-teammate chain runs through /__provision/<api-v1-path>. The proxy attaches
+// the provisioning API key server-side, so the browser never holds it. To keep this open
+// (unauthenticated) endpoint from becoming a general provisioning gateway, only the exact
+// operations that chain needs are allowed — everything else 403s. Paths are the part AFTER
+// /__provision (i.e. the /api/v1 sub-path), matched WITH any query string.
+const PROVISION_PREFIX = '/__provision';
+const PROVISION_ALLOW = [
+  ['POST',   /^\/users$/],
+  ['DELETE', /^\/users\/\d+$/],
+  ['GET',    /^\/security_roles(?:\?.*)?$/],
+  ['GET',    /^\/security_role_assignments(?:\?.*)?$/],
+  ['POST',   /^\/security_role_assignments$/],
+  ['DELETE', /^\/security_role_assignments\/\d+$/],
+  ['POST',   /^\/teams$/],
+  ['DELETE', /^\/teams\/\d+$/],
+  ['POST',   /^\/teams\/\d+\/members$/]
+];
+const provisionAllowed = (method, subpath) =>
+  PROVISION_ALLOW.some(([m, re]) => m === method && re.test(subpath));
+
+// Forward a /__provision request to the backend with the provisioning API key attached
+// server-side. Any client-sent Authorization is dropped — provisioning runs as the key,
+// never as a user.
+function proxyProvision(req, res) {
+  const subpath = req.url.slice(PROVISION_PREFIX.length) || '/';
+  if (!provisionAllowed(req.method, subpath)) {
+    res.writeHead(403, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ success: false, message: 'Provisioning operation not allowed' }));
+    return;
+  }
+  // Invite gate: account creation (POST /users) requires the configured code. This is the
+  // chokepoint for the whole signup / add-teammate chain — no user, no chain.
+  if (INVITE_TOKEN && req.method === 'POST' && /^\/users(?:\?.*)?$/.test(subpath) &&
+      req.headers['x-invite-token'] !== INVITE_TOKEN) {
+    res.writeHead(403, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ success: false, message: 'A valid invitation code is required to sign up.' }));
+    return;
+  }
+  const lib = useTls ? https : http;
+  const headers = Object.assign({}, req.headers, { host: backendHost, 'api-key': KEY });
+  delete headers.authorization;
+  delete headers['x-invite-token']; // internal to the proxy — never forward it to the backend
+  const preq = lib.request(
+    { host: backendHost, port: backendPort, method: req.method, path: '/api/v1' + subpath, headers, servername: backendHost },
+    (pres) => { res.writeHead(pres.statusCode, pres.headers); pres.pipe(res); }
+  );
+  preq.on('error', (e) => { res.writeHead(502); res.end('Proxy error: ' + e.message); });
+  req.pipe(preq);
 }
 
 const server = http.createServer((req, res) => {
@@ -63,6 +120,8 @@ const server = http.createServer((req, res) => {
     res.end(configJs());
     return;
   }
+
+  if (pathname === PROVISION_PREFIX || pathname.startsWith(PROVISION_PREFIX + '/')) { proxyProvision(req, res); return; }
 
   if (isProxied(pathname)) { proxyHttp(req, res); return; }
 

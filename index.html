@@ -203,6 +203,7 @@
           <button id="tabLogin" class="ghost" style="flex:1">Log in</button>
         </div>
         <div id="signupForm">
+          <div class="field" id="suInviteWrap" style="display:none"><label>Invitation code <span class="req">*</span></label><input id="suInvite" placeholder="enter your invite code" /></div>
           <div class="field"><label>Startup / Organization</label><input id="suCompany" placeholder="Acme Inc. (optional — groups your team)" /></div>
           <div class="field"><label>Your name</label><input id="suName" placeholder="Jane Founder" /></div>
           <div class="field"><label>Email <span class="req">*</span></label><input id="suNewEmail" type="email" placeholder="you@startup.com" /></div>
@@ -328,6 +329,7 @@
       <div class="field"><label>Name</label><input id="memName" placeholder="Sam Teammate" /></div>
       <div class="field"><label>Email <span class="req">*</span></label><input id="memEmail" type="email" placeholder="sam@startup.com" /></div>
       <div class="field"><label>Password <span class="req">*</span></label><input id="memPass" type="text" placeholder="set a starter password" /></div>
+      <div class="field" id="memInviteWrap" style="display:none"><label>Invitation code <span class="req">*</span></label><input id="memInvite" placeholder="invite code" /></div>
       <div id="memError"></div>
     </div>
     <div class="mfoot">
@@ -342,24 +344,24 @@
   const $ = (id) => document.getElementById(id);
 
   // Runtime config. The bundled node proxy (server.js) serves /config.js, setting
-  // window.ORCH_CONFIG = { apiOrigin:'', tenant, key } from its env vars; this picks it up.
-  // Defaults below apply only if the page is opened without the proxy. The provisioning key
-  // (provisioner role: create user/role/team during signup) is a DEMO convenience supplied by
-  // the proxy — in a real customer portal it lives in YOUR backend, never in the browser. A
-  // signed-in founder only ever uses their own per-user login token, scoped to their launches.
+  // window.ORCH_CONFIG = { apiOrigin:'', tenant } from its env vars; this picks it up.
+  // The provisioning key is NOT here and never reaches the browser — signup / add-teammate go
+  // through the proxy's /__provision namespace, which attaches the key server-side (see
+  // provApi below). A signed-in founder only ever uses their own per-user login token.
   const OC = (window.ORCH_CONFIG || {});
   // API origin: '' = same host that served the page (i.e. behind the node proxy); otherwise an
   // absolute backend origin (e.g. https://dev.dsiloed.com). No trailing slash.
   const API_ORIGIN = (OC.apiOrigin || '').replace(/\/$/, '');
-  const CFG = { tenant: OC.tenant || 'harmoniq', key: OC.key || 'orch-demo-key' };
+  const CFG = { tenant: OC.tenant || 'harmoniq' };
   const TENANT = CFG.tenant; // this accelerator's workspace
+  // When the proxy is run with an INVITE_TOKEN, signups require an invitation code. The code
+  // itself stays server-side; we only learn whether one is required, and collect + send it.
+  const INVITE_REQUIRED = !!OC.inviteRequired;
   // Developer-only Activity panel — off for end users. Enable with ?debug=1 in the URL or
   // localStorage.setItem('orch_debug','1'). Documented in INTEGRATION_GUIDE.md.
   const DEBUG = /[?&]debug=1\b/.test(location.search) || localStorage.getItem('orch_debug') === '1';
   const state = { tenant:TENANT, jwt:'', partyId:null, teamId:null,
                   templates:[], selected:null, run:null, cable:null, pollTimer:null };
-
-  const PROVISIONING_KEY = CFG.key;
 
   // ---- persistence ----
   state.jwt = localStorage.getItem('orch_jwt') || '';
@@ -368,18 +370,25 @@
 
   function authHeaders(){ return { 'Authorization': `Bearer ${state.jwt}`, 'Tenant-Id': state.tenant }; }
   function authQuery(){ return `token=${encodeURIComponent(state.jwt)}&tenant_id=${encodeURIComponent(state.tenant)}`; }
-  function provHeaders(){ return { 'Content-Type':'application/json', 'API-KEY':PROVISIONING_KEY, 'Tenant-Id':state.tenant }; }
+  // Provisioning calls carry NO credential — the proxy attaches the provisioning key
+  // server-side (see /__provision in server.js). Only the tenant rides along.
+  function provHeaders(){ return { 'Content-Type':'application/json', 'Tenant-Id':state.tenant }; }
+  // The invitation code (when signups are gated) rides as a header on account creation; the
+  // proxy validates it against INVITE_TOKEN and strips it before forwarding.
+  function inviteHeader(code){ return code ? { 'X-Invite-Token': code } : {}; }
 
   // ---- API helpers ----
-  async function request(path, opts, headers) {
-    const res = await fetch(`${API_ORIGIN}/api/v1${path}`, { ...opts, headers: { ...headers, ...(opts.headers||{}) } });
+  // `base` selects the proxy route: /api/v1 for normal (user-token) calls, /__provision for
+  // the signup / add-teammate chain (where the proxy injects the provisioning key).
+  async function request(path, opts, headers, base) {
+    const res = await fetch(`${API_ORIGIN}${base || '/api/v1'}${path}`, { ...opts, headers: { ...headers, ...(opts.headers||{}) } });
     if (res.status === 204) return {};
     let body = null; try { body = await res.json(); } catch(_) {}
     if (!res.ok) throw new Error((body && (body.message||body.error)) || `HTTP ${res.status}`);
     return body;
   }
   const api = (path, opts={}) => request(path, opts, { 'Content-Type':'application/json', ...authHeaders() });
-  const provApi = (path, opts={}) => request(path, opts, provHeaders());
+  const provApi = (path, opts={}) => request(path, opts, provHeaders(), '/__provision');
 
   // Activity feed. Developer-facing only: the on-page "Activity" panel is shown ONLY when
   // DEBUG is on (see config above). For end users it stays hidden — events still go to the
@@ -445,12 +454,14 @@
   $('signupBtn').onclick = async () => {
     const org = $('suCompany').value.trim(), name = $('suName').value.trim();
     const email = $('suNewEmail').value.trim(), password = $('suNewPassword').value;
+    const invite = $('suInvite').value.trim();
     if (!email || !password) return showAuthErr('Email and password are required.');
+    if (INVITE_REQUIRED && !invite) return showAuthErr('An invitation code is required to sign up.');
     clearAuthErr(); $('signupBtn').disabled = true; $('signupBtn').textContent = 'Creating your account…';
     let newUser = null, teamId = null;
     try {
       const [first, ...rest] = (name || 'New Founder').split(/\s+/);
-      const created = await provApi('/users', { method:'POST', body: JSON.stringify({
+      const created = await provApi('/users', { method:'POST', headers: inviteHeader(invite), body: JSON.stringify({
         user: { email, password, first_name:first, last_name:rest.join(' '), skip_activation_needed_email:true }
       })});
       newUser = created.user;
@@ -1033,7 +1044,7 @@
   // Same provisioning chain as signup (create user → drop `basic` → scoped `applicant`),
   // done under the provisioning key, then add the new login to the founder's team so they
   // share launch visibility. No email is sent — the founder shares the credentials directly.
-  function openMem(){ ['memName','memEmail','memPass'].forEach(id=>$(id).value=''); $('memError').innerHTML=''; $('memModal').classList.add('open'); }
+  function openMem(){ ['memName','memEmail','memPass','memInvite'].forEach(id=>$(id).value=''); $('memError').innerHTML=''; $('memModal').classList.add('open'); }
   function closeMem(){ $('memModal').classList.remove('open'); }
   $('addMemberBtn').onclick = openMem;
   $('memClose').onclick = closeMem; $('memCancel').onclick = closeMem;
@@ -1054,9 +1065,9 @@
 
   // Provision a participant login: create the user (auto-activated), drop the default `basic`
   // role, assign ONLY the scoped `applicant` role. Mirrors the signup chain.
-  async function provisionParticipant(email, password, name){
+  async function provisionParticipant(email, password, name, invite){
     const [first, ...rest] = (name || 'Teammate').split(/\s+/);
-    const created = await provApi('/users', { method:'POST', body: JSON.stringify({
+    const created = await provApi('/users', { method:'POST', headers: inviteHeader(invite), body: JSON.stringify({
       user: { email, password, first_name:first, last_name:rest.join(' '), skip_activation_needed_email:true }
     })});
     const user = created.user;
@@ -1078,13 +1089,15 @@
 
   $('memCreate').onclick = async () => {
     const name = $('memName').value.trim(), email = $('memEmail').value.trim(), pass = $('memPass').value;
+    const invite = $('memInvite').value.trim();
     $('memError').innerHTML='';
     if (!email || !pass){ $('memError').innerHTML = '<div class="banner err" style="margin:0">Email and password are required.</div>'; return; }
+    if (INVITE_REQUIRED && !invite){ $('memError').innerHTML = '<div class="banner err" style="margin:0">An invitation code is required.</div>'; return; }
     $('memCreate').disabled = true; $('memCreate').textContent = 'Creating…';
     let user = null;
     try {
       const teamId = await ensureTeam();
-      user = await provisionParticipant(email, pass, name);
+      user = await provisionParticipant(email, pass, name, invite);
       await provApi(`/teams/${teamId}/members`, { method:'POST', body: JSON.stringify({ party_id: user.party_id }) });
       closeMem();
       log(`👥 Added teammate ${esc(email)} to your team`);
@@ -1095,6 +1108,9 @@
       $('memCreate').disabled = false; $('memCreate').textContent = 'Create teammate';
     }
   };
+
+  // Reveal the invitation-code fields when the proxy gates signups (INVITE_TOKEN set).
+  if (INVITE_REQUIRED){ $('suInviteWrap').style.display=''; $('memInviteWrap').style.display=''; }
 
   // Start on the landing page. Resume an existing founder session if present.
   showTab('signup');
