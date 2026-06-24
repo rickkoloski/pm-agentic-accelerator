@@ -12,6 +12,7 @@ dependencies — just Node.
 | `index.html` | The portal (single-page app). |
 | `server.js` | Zero-dependency Node static server **+ API/WebSocket proxy** — this is what runs the app. |
 | `package.json` | `npm start` → runs `server.js`. |
+| `Dockerfile` / `docker-compose.yml` | Run it in a container (for hosting a live demo). |
 | `INTEGRATION_GUIDE.md` | Full developer guide for building on the orchestration API. |
 | `openapi.json` | Machine-readable API contract (OpenAPI 3.0). |
 
@@ -54,6 +55,30 @@ npm start
 
 The server injects the browser config (`/config.js`) from these values at runtime, so there's
 nothing else to edit.
+
+### Run with Docker
+
+The image is tiny (Node + the source, no dependencies) and is the easiest way to host a live
+demo:
+
+```bash
+docker compose up --build        # → http://localhost:8080
+```
+
+Configure via a `.env` file (copy `.env.example`) or environment variables — the same
+`BACKEND` / `TENANT` / `PROVISIONING_KEY` / `PORT` as above. Without Compose:
+
+```bash
+docker build -t accelerator-portal .
+docker run --rm -p 8080:8080 \
+  -e BACKEND=https://dev.dsiloed.com -e TENANT=harmoniq -e PROVISIONING_KEY=orch-demo-key \
+  accelerator-portal
+```
+
+The container listens on `8080` and serves the app + proxy, so it drops straight into any
+container host (Cloud Run, Fly, Render, a VM behind a reverse proxy, etc.). For WebSocket live
+updates to work through a managed platform, make sure its ingress allows WebSocket upgrades
+(most do by default).
 
 ---
 

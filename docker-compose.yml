@@ -1,0 +1,19 @@
+# Run the participant portal in Docker.
+#
+#   docker compose up --build          # → http://localhost:8080
+#
+# Configure by editing .env (copy from .env.example) or exporting the vars below.
+services:
+  portal:
+    build: .
+    image: pm-agentic-accelerator
+    container_name: accelerator-portal
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      # Container always listens on 8080; the host port above is what you publish.
+      PORT: 8080
+      BACKEND: ${BACKEND:-https://dev.dsiloed.com}
+      TENANT: ${TENANT:-harmoniq}
+      PROVISIONING_KEY: ${PROVISIONING_KEY:-orch-demo-key}
+    restart: unless-stopped
