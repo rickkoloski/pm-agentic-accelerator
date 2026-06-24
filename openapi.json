@@ -1,0 +1,193 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Customer-Facing Orchestration API",
+    "version": "1.0.0",
+    "description": "The subset of the model_api orchestration engine intended for an external/customer UI. Authenticate every request with an API key scoped to your tenant. The reference UI in this directory exercises exactly these endpoints."
+  },
+  "servers": [{ "url": "/api/v1" }],
+  "security": [{ "ApiKey": [], "TenantId": [] }],
+  "components": {
+    "securitySchemes": {
+      "ApiKey":   { "type": "apiKey", "in": "header", "name": "API-KEY", "description": "Tenant-scoped API key. May also be sent as the `apikey` query param (used by the WebSocket and artifact-download links)." },
+      "TenantId": { "type": "apiKey", "in": "header", "name": "Tenant-Id", "description": "Tenant slug (enterprise_identifier), e.g. `portablemind` — NOT the numeric id." }
+    },
+    "schemas": {
+      "Template": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "name": { "type": "string" },
+          "description": { "type": "string" },
+          "domain": { "type": "string" },
+          "published": { "type": "boolean" },
+          "published_at": { "type": "string", "format": "date-time", "nullable": true },
+          "private": { "type": "boolean" }
+        }
+      },
+      "InputField": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string" },
+          "label": { "type": "string" },
+          "type": { "type": "string", "enum": ["text", "select", "number", "llm_file"] },
+          "required": { "type": "boolean" },
+          "default": {},
+          "options": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "Status": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "status": { "type": "string", "example": "orch_running" },
+          "current_stage_name": { "type": "string", "nullable": true },
+          "awaiting_approval": { "type": "boolean" },
+          "cost_spent": { "type": "number" },
+          "cost_limit": { "type": "number", "nullable": true },
+          "completed_at": { "type": "string", "format": "date-time", "nullable": true },
+          "updated_at": { "type": "string", "format": "date-time" },
+          "stages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "stage_name": { "type": "string" },
+                "label": { "type": "string" },
+                "requires_approval": { "type": "boolean" },
+                "status": { "type": "string", "nullable": true },
+                "approval_status": { "type": "string", "nullable": true, "example": "pending" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/orchestration_templates": {
+      "get": {
+        "summary": "List runnable orchestrations",
+        "description": "For an API-key caller, returns only PUBLISHED, PUBLIC templates — the curated subset a tenant has exposed to the customer UI.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": { "application/json": { "schema": {
+              "type": "object",
+              "properties": {
+                "success": { "type": "boolean" },
+                "total_count": { "type": "integer" },
+                "orchestration_templates": { "type": "array", "items": { "$ref": "#/components/schemas/Template" } }
+              }
+            } } }
+          }
+        }
+      }
+    },
+    "/orchestration_templates/{id}/details": {
+      "get": {
+        "summary": "Template detail + required inputs",
+        "description": "Returns the stage/agent structure plus `requirements.input_schema` (the field list to render a launch form) and `request_field`.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": {
+            "success": { "type": "boolean" },
+            "orchestration_template_detail": {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string" }, "name": { "type": "string" }, "domain": { "type": "string" },
+                "published": { "type": "boolean" }, "private": { "type": "boolean" },
+                "stage_details": { "type": "array", "items": { "type": "object" } },
+                "requirements": { "type": "object", "properties": {
+                  "input_schema": { "type": "array", "items": { "$ref": "#/components/schemas/InputField" } }
+                } }
+              }
+            }
+          }
+        } } } } }
+      }
+    },
+    "/orchestration_executions": {
+      "post": {
+        "summary": "Start a run",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "required": ["orchestration_template_id"],
+          "properties": {
+            "orchestration_template_id": { "type": "integer" },
+            "name": { "type": "string" },
+            "cost_limit": { "type": "number", "description": "Per-run cap in dollars." },
+            "context": {
+              "type": "object",
+              "properties": {
+                "request": { "type": "string", "description": "Free-text intent (the request_field)." },
+                "inputs": { "type": "object", "description": "Keyed by the template input_schema field keys." }
+              }
+            }
+          }
+        } } } },
+        "responses": {
+          "201": { "description": "Created", "content": { "application/json": { "schema": {
+            "type": "object", "properties": { "success": { "type": "boolean" }, "orchestration_execution": { "type": "object" } }
+          } } } },
+          "422": { "description": "Missing required inputs", "content": { "application/json": { "schema": {
+            "type": "object", "properties": { "success": { "type": "boolean" }, "missing_fields": { "type": "array", "items": { "type": "object" } } }
+          } } } }
+        }
+      }
+    },
+    "/orchestration_executions/{id}": {
+      "get": {
+        "summary": "Full run detail (stages + artifacts + inputs)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "responses": { "200": { "description": "OK" } }
+      }
+    },
+    "/orchestration_executions/{id}/status": {
+      "get": {
+        "summary": "Lightweight progress (poll-friendly)",
+        "description": "Cheap per-stage status for polling; the companion to the OrchestrationProgressChannel WebSocket push.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": {
+          "type": "object", "properties": { "success": { "type": "boolean" }, "orchestration_execution": { "$ref": "#/components/schemas/Status" } }
+        } } } } }
+      }
+    },
+    "/orchestration_executions/{id}/approve_stage": {
+      "post": {
+        "summary": "Approve the open gate",
+        "description": "Requires the gate_approver capability (or admin). Stamps approval and advances the run.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "notes": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "OK" }, "403": { "description": "Not permitted / not the designated approver" } }
+      }
+    },
+    "/orchestration_executions/{id}/reject_stage": {
+      "post": {
+        "summary": "Reject the open gate (request changes)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "reason": { "type": "string" } } } } } },
+        "responses": { "200": { "description": "OK" }, "403": { "description": "Not permitted" } }
+      }
+    },
+    "/orchestration_executions/{id}/artifacts/{artifact_id}/download": {
+      "get": {
+        "summary": "Download an artifact's file",
+        "description": "Authorized via the execution boundary. Redirects (302) to the file's signed storage URL or the external_url. The API key may be passed as the `apikey` query param so a plain link/anchor works.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } },
+          { "name": "artifact_id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": { "302": { "description": "Redirect to file" }, "404": { "description": "No downloadable file" } }
+      }
+    },
+    "/cable": {
+      "get": {
+        "summary": "WebSocket — live run progress (ActionCable)",
+        "description": "Connect to `wss://<host>/cable?apikey=<key>&tenant_id=<slug>`, then send `{\"command\":\"subscribe\",\"identifier\":\"{\\\"channel\\\":\\\"OrchestrationProgressChannel\\\",\\\"execution_id\\\":<id>}\"}`. Each stage transition pushes `{type, execution_id, status, current_stage_name, awaiting_approval, stage_name, stage_status, cost_spent}`. Re-read /status for full detail.",
+        "responses": { "101": { "description": "Switching Protocols (WebSocket)" } }
+      }
+    }
+  }
+}

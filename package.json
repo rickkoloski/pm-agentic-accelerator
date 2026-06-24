@@ -1,0 +1,12 @@
+{
+  "name": "pm-agentic-accelerator",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Agentic Startup Accelerator — a self-contained participant portal for the DSiloed orchestration API (static SPA + zero-dependency API/WebSocket proxy).",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=16"
+  }
+}
